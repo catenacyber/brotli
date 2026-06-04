@@ -10,3 +10,12 @@ cc_fuzz_test(
     srcs = ["decode_fuzzer.c"],
     deps = ["@org_brotli//:brotlidec"],
 )
+
+cc_fuzz_test(
+    name = "encode_fuzzer",
+    srcs = ["encode_fuzzer.c"],
+    deps = [
+        "@org_brotli//:brotlidec",
+        "@org_brotli//:brotlienc",
+    ],
+)

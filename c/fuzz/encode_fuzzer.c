@@ -5,10 +5,63 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include <brotli/decode.h>
 #include <brotli/encode.h>
 
 #define kBufferSize 1024
+
+static void TryRoundTrip(const uint8_t* compressed, size_t compressed_size,
+                         const uint8_t* expected, size_t expected_size,
+                         uint32_t decode_large,
+                         BrotliSharedDictionaryType dict_type,
+                         const uint8_t* dict_data, size_t dict_size) {
+  BrotliDecoderState* state = BrotliDecoderCreateInstance(0, 0, 0);
+  if (!state) {
+    return;
+  }
+
+  BrotliDecoderSetParameter(state, BROTLI_DECODER_PARAM_LARGE_WINDOW,
+                            decode_large);
+  if (dict_size > 0) {
+    BrotliDecoderAttachDictionary(state, dict_type, dict_size, dict_data);
+  }
+
+  size_t available_in = compressed_size;
+  const uint8_t* next_in = compressed;
+  size_t remaining_expected = expected_size;
+  const uint8_t* expected_ptr = expected;
+  uint8_t out[kBufferSize];
+  size_t total_out = 0;
+
+  for (;;) {
+    if (remaining_expected == 0) {
+      break;
+    }
+    size_t available_out = (remaining_expected < kBufferSize) ? remaining_expected : kBufferSize;
+    uint8_t* next_out = out;
+    BrotliDecoderResult result = BrotliDecoderDecompressStream(
+        state, &available_in, &next_in, &available_out, &next_out, &total_out);
+    size_t produced = (size_t)(next_out - out);
+    if (produced > remaining_expected) {
+      break;
+    }
+    if (produced > 0) {
+      if (memcmp(expected_ptr, out, produced) != 0) {
+        break;
+      }
+      expected_ptr += produced;
+      remaining_expected -= produced;
+    }
+    if (result == BROTLI_DECODER_RESULT_SUCCESS ||
+        result == BROTLI_DECODER_RESULT_ERROR) {
+      break;
+    }
+  }
+
+  BrotliDecoderDestroyInstance(state);
+}
 
 // Entry point for LibFuzzer.
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -53,11 +106,22 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
      the cases with much longer output. */
   const size_t total_out_limit = (addend == 0) ? (1 << 26) : (1 << 24);
   size_t total_out = 0;
+  const size_t roundtrip_limit = 1 << 22;
+  size_t compressed_size = 0;
+  uint8_t* compressed_data = (uint8_t*)malloc(roundtrip_limit);
+  int can_roundtrip = (compressed_data != NULL);
   BrotliEncoderPreparedDictionary *dict = NULL;
   if (dict_size > 0) {
     dict = BrotliEncoderPrepareDictionary(dict_type, dict_size, dict_data, dict_quality, NULL, NULL, NULL);
   }
   BrotliEncoderState* state = BrotliEncoderCreateInstance(0, 0, 0);
+  if (!state) {
+    if (dict) {
+      BrotliEncoderDestroyPreparedDictionary(dict);
+    }
+    free(compressed_data);
+    return 0;
+  }
   if (dict) {
     BrotliEncoderAttachPreparedDictionary(state, dict);
   }
@@ -77,20 +141,41 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       next_i = size;
     size_t avail_in = next_i - i;
     i = next_i;
-    size_t avail_out = kBufferSize;
-    uint8_t* next_out = buffer;
-    while (avail_out > 0 && avail_in > 0) {
-        if (!BrotliEncoderCompressStream(state, (next_i == size) ? BROTLI_OPERATION_FINISH : BROTLI_OPERATION_PROCESS,
-                                     &avail_in, &next_in, &avail_out, &next_out, &total_out)) {
-            break;
+    BrotliEncoderOperation op = (next_i == size) ? BROTLI_OPERATION_FINISH : BROTLI_OPERATION_PROCESS;
+    while (avail_in > 0 || BrotliEncoderHasMoreOutput(state)) {
+      size_t avail_out = kBufferSize;
+      uint8_t* next_out = buffer;
+      if (!BrotliEncoderCompressStream(state, op, &avail_in, &next_in,
+                                       &avail_out, &next_out, &total_out)) {
+        i = size;
+        break;
+      }
+      size_t produced = (size_t)(next_out - buffer);
+      if (can_roundtrip && produced > 0) {
+        if (compressed_size + produced <= roundtrip_limit) {
+          memcpy(compressed_data + compressed_size, buffer, produced);
+          compressed_size += produced;
+        } else {
+          can_roundtrip = 0;
         }
-        if (avail_out == 0) {
-            avail_out = kBufferSize;
-            next_out = buffer;
-        }
+      }
+      if (total_out > total_out_limit) {
+        i = size;
+        break;
+      }
+      op = BROTLI_OPERATION_PROCESS;
+      if (avail_in == 0 && !BrotliEncoderHasMoreOutput(state)) {
+        break;
+      }
     }
   }
-  // TODO check round-trip compression
+
+  if (can_roundtrip && total_out <= total_out_limit) {
+    TryRoundTrip(compressed_data, compressed_size, data, size, enc_large,
+                 dict_type, dict_data, dict_size);
+  }
+
+  free(compressed_data);
 
   if (dict) {
     BrotliEncoderDestroyPreparedDictionary(dict);

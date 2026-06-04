@@ -263,11 +263,12 @@ jobs:
         mkdir ${RUNNER_TEMP}/decode_corpora
         unzip java/org/brotli/integration/fuzz_data.zip -d ${RUNNER_TEMP}/decode_corpora
         cd ${GITHUB_WORKSPACE}/c/fuzz
-        bazelisk build --config=asan-libfuzzer :decode_fuzzer
+        bazelisk build --config=asan-libfuzzer :decode_fuzzer :encode_fuzzer
         for f in `ls ${RUNNER_TEMP}/decode_corpora`
         do
           echo "Testing $f"
           ./bazel-bin/decode_fuzzer_bin ${RUNNER_TEMP}/decode_corpora/$f
+          ./bazel-bin/encode_fuzzer_bin ${RUNNER_TEMP}/decode_corpora/$f
         done
 
     - name: Build with Bazel

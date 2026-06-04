@@ -17,6 +17,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
   size_t addend = data[0] & 7;
   uint32_t decode_large = (data[0] & 8) ? 1 : 0;
+  uint32_t try_one_shot = (data[0] & 0x20) ? 1 : 0;
   BrotliSharedDictionaryType dict_type = (data[0] & 0x10) ? BROTLI_SHARED_DICTIONARY_SERIALIZED : BROTLI_SHARED_DICTIONARY_RAW;
   size--;
   data++;
@@ -41,6 +42,15 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const size_t total_out_limit = (addend == 0) ? (1 << 26) : (1 << 24);
   size_t total_out = 0;
 
+  if (try_one_shot) {
+    size_t one_shot_size = 1 << 18;
+    uint8_t* one_shot_buffer = (uint8_t*)malloc(one_shot_size);
+    if (one_shot_buffer != NULL) {
+      BrotliDecoderDecompress(size, data, &one_shot_size, one_shot_buffer);
+      free(one_shot_buffer);
+    }
+  }
+
   BrotliDecoderState* state = BrotliDecoderCreateInstance(0, 0, 0);
   if (!state) {
     // OOM is out-of-scope here.
@@ -49,7 +59,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   BrotliDecoderSetParameter(state, BROTLI_DECODER_PARAM_LARGE_WINDOW, decode_large);
   if (dict_size > 0) {
-    BrotliDecoderAttachDictionary(state, BROTLI_SHARED_DICTIONARY_RAW,
+    BrotliDecoderAttachDictionary(state, dict_type,
                                       dict_size, dict);
   }
   /* Test both fast (addend == size) and slow (addend <= 7) decoding paths. */
